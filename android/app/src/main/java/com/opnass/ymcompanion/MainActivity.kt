@@ -32,6 +32,7 @@ class MainActivity : Activity() {
     private lateinit var btnAccess: Button
     private lateinit var btnBattery: Button
     private lateinit var btnFolder: Button
+    private lateinit var btnAll: Button
     private lateinit var switch: Switch
 
     private val cDark = Color.rgb(20, 21, 26)
@@ -77,7 +78,9 @@ class MainActivity : Activity() {
             "Если переключатель серый и «ограничен»: Настройки → Приложения → YM Companion → ⋮ → " +
                 "«Разрешить ограниченные настройки», потом снова этот шаг.", 12f, cMuted))
 
-        btnFolder = button("2. Выбрать папку с музыкой") {
+        btnAll = button("2. Взять всю музыку телефона") { askAllMusic() }
+        col.addView(btnAll)
+        btnFolder = button("…или выбрать одну папку") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQ_FOLDER)
         }
         col.addView(btnFolder)
@@ -109,7 +112,7 @@ class MainActivity : Activity() {
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
         }
-        if (Library.folderUri(this) != null) rescan(quiet = true)
+        if (Library.hasSource(this)) rescan(quiet = true)
     }
 
     override fun onResume() {
@@ -140,11 +143,11 @@ class MainActivity : Activity() {
 
     private fun refresh() {
         val access = hasListenerAccess()
-        val folder = Library.folderName(this)
+        val folder = Library.sourceName(this)
         val sb = StringBuilder()
         sb.append(if (access) "✓ доступ к уведомлениям\n" else "✗ нет доступа к уведомлениям — шаг 1\n")
         sb.append(if (Engine.connected) "✓ компаньон подключён\n" else "… компаньон ждёт доступа\n")
-        sb.append(if (folder != null) "✓ папка: $folder, файлов: ${Library.tracks.size}\n" else "✗ папка не выбрана — шаг 2\n")
+        sb.append(if (folder != null) "✓ источник: $folder, файлов: ${Library.tracks.size}\n" else "✗ музыка не выбрана — шаг 2\n")
         sb.append(if (batteryFree()) "✓ работа в фоне разрешена\n" else "! фон ограничен — шаг 3\n")
         sb.append("\nЯндекс Музыка: ${Engine.yandexState}\n")
         if (Engine.yandexTitle.isNotBlank()) sb.append("В Яндексе: ${Engine.yandexArtist} — ${Engine.yandexTitle}\n")
@@ -152,23 +155,52 @@ class MainActivity : Activity() {
         status.text = sb.toString()
         btnAccess.visibility = if (access) View.GONE else View.VISIBLE
         btnBattery.visibility = if (batteryFree()) View.GONE else View.VISIBLE
-        btnFolder.text = if (folder != null) "Сменить папку с музыкой" else "2. Выбрать папку с музыкой"
+        btnAll.visibility = if (Library.allMusic(this)) View.GONE else View.VISIBLE
+        btnFolder.text = if (Library.folderUri(this) != null) "Сменить папку с музыкой" else "…или выбрать одну папку"
         log.text = Journal.text()
         ui.postDelayed({ refresh() }, 1000)
     }
 
     private fun rescan(quiet: Boolean = false) {
-        if (Library.folderUri(this) == null) {
-            Toast.makeText(this, "Сначала выбери папку", Toast.LENGTH_SHORT).show()
+        if (!Library.hasSource(this)) {
+            Toast.makeText(this, "Сначала выбери музыку — шаг 2", Toast.LENGTH_SHORT).show()
             return
         }
-        if (!quiet) Toast.makeText(this, "Сканирую папку…", Toast.LENGTH_SHORT).show()
+        if (!quiet) Toast.makeText(this, "Сканирую музыку…", Toast.LENGTH_SHORT).show()
         val ctx = applicationContext
         Thread {
             val n = Library.scan(ctx)
             Journal.add("библиотека: файлов $n")
-            runOnUiThread { if (!quiet) Toast.makeText(this, "Файлов в библиотеке: $n", Toast.LENGTH_SHORT).show() }
+            runOnUiThread {
+                if (!quiet) Toast.makeText(this, "Файлов в библиотеке: $n", Toast.LENGTH_SHORT).show()
+                Engine.recheck()
+            }
         }.start()
+    }
+
+    private val audioPerm: String
+        get() = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
+        else Manifest.permission.READ_EXTERNAL_STORAGE
+
+    private fun askAllMusic() {
+        if (checkSelfPermission(audioPerm) == PackageManager.PERMISSION_GRANTED) {
+            Library.setAllMusic(this)
+            rescan()
+        } else {
+            requestPermissions(arrayOf(audioPerm), REQ_AUDIO)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_AUDIO) {
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                Library.setAllMusic(this)
+                rescan()
+            } else {
+                Toast.makeText(this, "Без доступа к музыке можно выбрать одну папку", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     @Deprecated("Activity API")
@@ -189,5 +221,6 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_FOLDER = 10
         private const val REQ_NOTIF = 11
+        private const val REQ_AUDIO = 12
     }
 }
