@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.database.ContentObserver
+import android.provider.MediaStore
 import android.graphics.drawable.Icon
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -44,6 +46,8 @@ object Engine {
     const val ACTION_STOP = "com.opnass.ymcompanion.STOP"
     private const val CHANNEL = "playback"
     private const val NOTIF_ID = 1
+    private const val SEARCH_CHANNEL = "search"
+    private const val SEARCH_NOTIF_ID = 2
 
     private lateinit var app: Context
     private val main = Handler(Looper.getMainLooper())
@@ -94,7 +98,45 @@ object Engine {
         if (!::app.isInitialized) {
             app = ctx.applicationContext
             Library.load(app)
+            watchLibrary()
         }
+    }
+
+    /* ---------- автоимпорт: новые файлы в медиатеке подхватываются сами ---------- */
+
+    private val rescanLater = Runnable { rescanNow("в медиатеке появились новые файлы") }
+
+    private fun watchLibrary() {
+        val obs = object : ContentObserver(main) {
+            override fun onChange(selfChange: Boolean) {
+                if (!Library.allMusic(app)) return
+                // скачивание пишет файл кусками — ждём, пока медиатека успокоится
+                main.removeCallbacks(rescanLater)
+                main.postDelayed(rescanLater, 4000)
+            }
+        }
+        runCatching {
+            app.contentResolver.registerContentObserver(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, obs)
+        }
+    }
+
+    /** Пересканировать библиотеку в фоне и заново проверить текущий трек Яндекса. */
+    fun rescanNow(why: String) {
+        if (!::app.isInitialized) return
+        Thread {
+            val before = Library.tracks.size
+            val n = Library.scan(app)
+            Missing.prune(app)
+            if (n != before) Journal.add("$why — в библиотеке файлов: $n")
+            main.post { recheck() }
+        }.start()
+    }
+
+    fun searchNotifEnabled(ctx: Context): Boolean = ctx.getSharedPreferences("engine", 0).getBoolean("searchNotif", false)
+
+    fun setSearchNotif(ctx: Context, on: Boolean) {
+        ctx.getSharedPreferences("engine", 0).edit().putBoolean("searchNotif", on).apply()
+        if (!on) hideSearch()
     }
 
     fun enabled(ctx: Context): Boolean = ctx.getSharedPreferences("engine", 0).getBoolean("enabled", true)
@@ -266,9 +308,13 @@ object Engine {
         val (track, reason) = Library.match(title, artist, duration)
         if (track == null) {
             Journal.add("$artist — $title: своей версии нет ($reason)")
+            Missing.note(app, artist, title)
+            if (searchNotifEnabled(app)) showSearch(artist, title) else hideSearch()
             if (wasHolding) yandex?.transportControls?.play()   // волна идёт дальше со звуком
             return
         }
+        Missing.found(app, artist, title)
+        hideSearch()
         val t0 = SystemClock.elapsedRealtime()
         pauseYandex()
         if (playLocal(track)) {
@@ -488,6 +534,34 @@ object Engine {
             .setStyle(Notification.MediaStyle().setMediaSession(s.sessionToken).setShowActionsInCompactView(0, 1))
             .build()
         runCatching { nm.notify(NOTIF_ID, n) }
+    }
+
+    /** «Своей версии нет» с кнопкой «Найти» на основном сайте — тихое уведомление, меняется со сменой трека. */
+    private fun showSearch(artist: String, title: String) {
+        val nm = app.getSystemService(NotificationManager::class.java) ?: return
+        val site = Sites.ordered(app).firstOrNull() ?: return
+        if (nm.getNotificationChannel(SEARCH_CHANNEL) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(SEARCH_CHANNEL, "Поиск explicit-версии", NotificationManager.IMPORTANCE_MIN)
+            )
+        }
+        val open = Intent(Intent.ACTION_VIEW, Uri.parse(Sites.buildUrl(site, artist, title)))
+        val pi = PendingIntent.getActivity(app, 10, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val n = Notification.Builder(app, SEARCH_CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_menu_search)
+            .setContentTitle(if (artist.isBlank()) title else "$artist — $title")
+            .setContentText("Своей версии нет · найти на ${site.name}")
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .addAction(Notification.Action.Builder(Icon.createWithResource(app, android.R.drawable.ic_menu_search),
+                "Найти на ${site.name}", pi).build())
+            .build()
+        runCatching { nm.notify(SEARCH_NOTIF_ID, n) }
+    }
+
+    private fun hideSearch() {
+        if (!::app.isInitialized) return
+        runCatching { app.getSystemService(NotificationManager::class.java)?.cancel(SEARCH_NOTIF_ID) }
     }
 
     private fun hideNotification() {
