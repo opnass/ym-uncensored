@@ -206,7 +206,8 @@ object Engine {
     private fun followYandexSeek(pos: Long) {
         val mp = player ?: return
         if (mirrorPos < 0 || pos < 0) return
-        if (SystemClock.elapsedRealtime() - mirrorAt < 1500) return   // это наше же движение ползунка
+        // своё же движение ползунка узнаём по позиции: Яндекс сообщает то место, куда мы его поставили
+        // (или чуть раньше — пока не применил). Всё, что далеко от него, — руками пользователя.
         if (kotlin.math.abs(pos - mirrorPos) < 2500) return
         val dur = runCatching { mp.duration.toLong() }.getOrDefault(0L)
         val target = if (pos < 1500) 0L else if (dur > 0) minOf(pos, dur - 1000) else pos
