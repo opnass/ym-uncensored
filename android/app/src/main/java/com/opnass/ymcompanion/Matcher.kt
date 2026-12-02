@@ -122,7 +122,7 @@ object Matcher {
         return s.coerceIn(0.0, 1.0)
     }
 
-    data class Result(val candidate: Candidate?, val score: Double, val reason: String)
+    data class Result(val candidate: Candidate?, val score: Double, val reason: String, val nearest: Candidate? = null)
 
     /** Точный ключ → ближайшая длительность; иначе нечёткий поиск с порогом. */
     fun findMatch(files: List<Candidate>, t: Target): Result {
@@ -153,12 +153,12 @@ object Matcher {
         val (bestScore, best) = scored.first()
         val threshold = if (noArtist) TITLE_ONLY_THRESHOLD else THRESHOLD
         if (noArtist && scored.size > 1 && bestScore - scored[1].first < TITLE_ONLY_GAP) {
-            return Result(null, bestScore, "артист не определён, а два файла похожи")
+            return Result(null, bestScore, "артист не определён, а два файла похожи", best)
         }
         return if (bestScore >= threshold) {
             Result(best, bestScore, "совпадение %.2f".format(bestScore))
         } else {
-            Result(null, bestScore, "лучший %.2f < порога %.2f".format(bestScore, threshold))
+            Result(null, bestScore, "лучший %.2f < порога %.2f".format(bestScore, threshold), best)
         }
     }
 
