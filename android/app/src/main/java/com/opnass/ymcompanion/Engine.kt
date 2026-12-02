@@ -109,6 +109,13 @@ object Engine {
         }
     }
 
+    /** Библиотека обновилась — заново проверить текущий трек Яндекса. */
+    fun recheck() {
+        if (playing != null) return
+        lastSeenKey = ""
+        yandex?.let { onMetadata(it.metadata) }
+    }
+
     fun stop() {
         runCatching { sessions?.removeOnActiveSessionsChangedListener(sessionsListener) }
         sessions = null
