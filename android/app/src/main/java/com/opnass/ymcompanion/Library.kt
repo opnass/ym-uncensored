@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -33,12 +34,23 @@ object Library {
     fun folderUri(ctx: Context): Uri? =
         ctx.getSharedPreferences(PREFS, 0).getString("folder", null)?.let(Uri::parse)
 
+    /** Режим «вся музыка телефона» — файлы берутся из системной медиатеки (MediaStore). */
+    fun allMusic(ctx: Context): Boolean = ctx.getSharedPreferences(PREFS, 0).getBoolean("all", false)
+
+    fun setAllMusic(ctx: Context) {
+        ctx.getSharedPreferences(PREFS, 0).edit().putBoolean("all", true).remove("folder").apply()
+    }
+
+    fun hasSource(ctx: Context): Boolean = allMusic(ctx) || folderUri(ctx) != null
+
+    fun sourceName(ctx: Context): String? = if (allMusic(ctx)) "вся музыка телефона" else folderName(ctx)
+
     fun folderName(ctx: Context): String? = folderUri(ctx)?.let { uri ->
         runCatching { DocumentsContract.getTreeDocumentId(uri).substringAfterLast(':').ifEmpty { "корень" } }.getOrNull()
     }
 
     fun setFolder(ctx: Context, uri: Uri) {
-        ctx.getSharedPreferences(PREFS, 0).edit().putString("folder", uri.toString()).apply()
+        ctx.getSharedPreferences(PREFS, 0).edit().putString("folder", uri.toString()).putBoolean("all", false).apply()
     }
 
     fun load(ctx: Context) {
@@ -63,6 +75,7 @@ object Library {
 
     /** Пересканировать папку. Долго на больших папках — вызывать не из главного потока. */
     fun scan(ctx: Context): Int {
+        if (allMusic(ctx)) return scanMediaStore(ctx)
         val tree = folderUri(ctx) ?: return 0
         val known = tracks.associateBy { it.uri }
         val out = mutableListOf<Track>()
@@ -90,6 +103,40 @@ object Library {
         }
         runCatching { walk(DocumentsContract.getTreeDocumentId(tree), MAX_DEPTH) }
             .onFailure { Journal.add("не удалось прочитать папку: ${it.message}") }
+        tracks = out
+        save(ctx, out)
+        return out.size
+    }
+
+    /** Все аудиофайлы, которые видит система (Download, Music и т. д.). Нужен доступ к аудио. */
+    private fun scanMediaStore(ctx: Context): Int {
+        val out = mutableListOf<Track>()
+        val cols = arrayOf(
+            MediaStore.Audio.Media._ID,
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.DURATION,
+        )
+        val base = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        runCatching {
+            ctx.contentResolver.query(base, cols, null, null, null)?.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getLong(0)
+                    val name = c.getString(1) ?: continue
+                    if (!Matcher.isAudio(name, "audio/")) continue
+                    val (nameArtist, nameTitle) = Matcher.parseName(name)
+                    // MediaStore подставляет имя файла в TITLE и «<unknown>» в ARTIST, если тегов нет
+                    val tagTitle = Matcher.cleanTag(c.getString(2))
+                    val tagArtist = Matcher.cleanTag(c.getString(3)).takeUnless { it == "<unknown>" } ?: ""
+                    val noTags = tagTitle.isEmpty() || tagTitle == name.substringBeforeLast('.')
+                    val title = if (noTags) nameTitle else tagTitle
+                    val artist = if (tagArtist.isNotEmpty()) tagArtist else nameArtist
+                    val uri = android.content.ContentUris.withAppendedId(base, id).toString()
+                    out += Track(uri, name, title, artist, c.getLong(4))
+                }
+            }
+        }.onFailure { Journal.add("не удалось прочитать медиатеку: ${it.message}") }
         tracks = out
         save(ctx, out)
         return out.size
