@@ -68,6 +68,19 @@ object Engine {
     private var pausedByFocus = false
     private var measureLeak = false
 
+    // Интерфейс Яндекса как пульт: пока играет своя версия, Яндекс стоит на паузе на том же треке,
+    // а его ползунок двигается вслед за своей версией. Перемотка, «назад» и «играть» в Яндексе
+    // применяются к своей версии, «вперёд» — переключает волну как обычно.
+    private var yandexDuration = 0L
+    private var mirrorPos = -1L          // куда последний раз передвинули ползунок Яндекса
+    private var mirrorAt = 0L            // когда (чтобы не принять своё же движение за перемотку)
+    private val ticker = object : Runnable {
+        override fun run() {
+            mirrorToYandex()
+            if (playing != null) main.postDelayed(this, 1000)
+        }
+    }
+
     private val attrs: AudioAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
@@ -178,10 +191,53 @@ object Engine {
             measureLeak = false
             Journal.add("Яндекс встал на паузу на ${state.position} мс трека")
         }
-        // своя версия играет, а Яндекс снова заиграл (не уважает аудиофокус) — ещё раз пауза
-        if (playing != null && state.state == PlaybackState.STATE_PLAYING) {
-            yandex?.transportControls?.pause()
+        if (playing == null) return
+        when (state.state) {
+            // в Яндексе нажали «играть» (или он не уважает аудиофокус) — играет своя версия, Яндекс снова на паузу
+            PlaybackState.STATE_PLAYING -> {
+                yandex?.transportControls?.pause()
+                resumeLocal()
+            }
+            PlaybackState.STATE_PAUSED -> followYandexSeek(state.position)
         }
+    }
+
+    /** Ползунок Яндекса сдвинули руками (или нажали «назад» внутри трека) — то же делаем со своей версией. */
+    private fun followYandexSeek(pos: Long) {
+        val mp = player ?: return
+        if (mirrorPos < 0 || pos < 0) return
+        if (SystemClock.elapsedRealtime() - mirrorAt < 1500) return   // это наше же движение ползунка
+        if (kotlin.math.abs(pos - mirrorPos) < 2500) return
+        val dur = runCatching { mp.duration.toLong() }.getOrDefault(0L)
+        val target = if (pos < 1500) 0L else if (dur > 0) minOf(pos, dur - 1000) else pos
+        runCatching { mp.seekTo(target.toInt()) }
+        mirrorPos = pos
+        Journal.add(if (target == 0L) "в Яндексе «назад» — своя версия с начала" else "перемотка в Яндексе → ${target / 1000} с")
+        publishState()
+    }
+
+    /** Двигаем ползунок стоящего на паузе Яндекса вслед за своей версией. */
+    private fun mirrorToYandex() {
+        val mp = player ?: return
+        val y = yandex ?: return
+        if (!runCatching { mp.isPlaying }.getOrDefault(false)) return
+        var pos = runCatching { mp.currentPosition.toLong() }.getOrDefault(0L)
+        if (yandexDuration > 3000) pos = minOf(pos, yandexDuration - 2000)  // не доводим Яндекс до конца трека
+        if (kotlin.math.abs(pos - mirrorPos) < 900) return
+        mirrorPos = pos
+        mirrorAt = SystemClock.elapsedRealtime()
+        runCatching { y.transportControls.seekTo(pos) }
+    }
+
+    private fun resumeLocal() {
+        val mp = player ?: return
+        if (runCatching { mp.isPlaying }.getOrDefault(true)) return
+        requestFocus()
+        pausedByFocus = false
+        runCatching { mp.start() }
+        publishState()
+        main.removeCallbacks(ticker)
+        main.post(ticker)
     }
 
     private fun onMetadata(md: MediaMetadata?) {
@@ -197,12 +253,19 @@ object Engine {
         yandexTitle = title
         yandexArtist = artist
 
-        if (playing != null) stopLocal(resumeYandex = false, reason = "в Яндексе сменился трек")
-        if (!::app.isInitialized || !enabled(app)) return
+        yandexDuration = duration
+        // «вперёд»/«назад» в Яндексе, пока играла своя версия: Яндекс переключил трек, но стоит на паузе
+        val wasHolding = playing != null
+        if (wasHolding) stopLocal(resumeYandex = false, reason = "в Яндексе сменился трек")
+        if (!::app.isInitialized || !enabled(app)) {
+            if (wasHolding) yandex?.transportControls?.play()
+            return
+        }
 
         val (track, reason) = Library.match(title, artist, duration)
         if (track == null) {
             Journal.add("$artist — $title: своей версии нет ($reason)")
+            if (wasHolding) yandex?.transportControls?.play()   // волна идёт дальше со звуком
             return
         }
         val t0 = SystemClock.elapsedRealtime()
@@ -217,8 +280,10 @@ object Engine {
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         when (change) {
             AudioManager.AUDIOFOCUS_LOSS -> {
-                // звук забрало другое приложение — например, в Яндексе нажали «играть»
-                if (playing != null) stopLocal(resumeYandex = false, reason = "звук забрало другое приложение")
+                // звук забрало другое приложение. Если это Яндекс (нажали «играть»), onState вернёт свою версию;
+                // если что-то другое — своя версия просто ждёт на паузе.
+                focus = null
+                player?.let { if (it.isPlaying) { it.pause(); publishState() } }
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
                 // звонок, навигатор, голосовое — пауза до возврата фокуса
@@ -272,7 +337,11 @@ object Engine {
             player = mp
             playing = t
             pausedByFocus = false
+            mirrorPos = 0L
+            mirrorAt = SystemClock.elapsedRealtime()
             publishState()
+            main.removeCallbacks(ticker)
+            main.postDelayed(ticker, 1000)
             true
         } catch (e: Exception) {
             Journal.add("не открыть ${t.name}: ${e.message} — возвращаю Яндекс")
@@ -284,6 +353,8 @@ object Engine {
     }
 
     private fun releasePlayer() {
+        main.removeCallbacks(ticker)
+        mirrorPos = -1L
         player?.let { runCatching { it.stop() }; runCatching { it.release() } }
         player = null
     }
@@ -331,6 +402,8 @@ object Engine {
         } else {
             requestFocus()
             mp.start()
+            main.removeCallbacks(ticker)
+            main.post(ticker)
         }
         publishState()
     }
