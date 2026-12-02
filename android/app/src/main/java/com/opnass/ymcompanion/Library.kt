@@ -162,8 +162,23 @@ object Library {
     }
 
     fun match(title: String, artists: String, durationMs: Long): Pair<Track?, String> {
-        val res = Matcher.findMatch(tracks.map { it.candidate() }, Matcher.Target(title, artists, durationMs))
+        val target = Matcher.Target(title, artists, durationMs)
+        // Сравниваем дважды: по тегам файла и по его имени — теги бывают кривыми
+        // (другая кодировка, «Track 01», лишние приписки), а имя файла часто вернее.
+        val byTags = Matcher.findMatch(tracks.map { it.candidate() }, target)
+        val byName = Matcher.findMatch(tracks.map { t ->
+            val (a, n) = Matcher.parseName(t.name)
+            Matcher.Candidate(t.uri, n, a, t.durationMs)
+        }, target)
+        val res = when {
+            byTags.candidate != null && byName.candidate != null -> if (byName.score > byTags.score) byName else byTags
+            byTags.candidate != null -> byTags
+            byName.candidate != null -> byName
+            else -> if (byName.score > byTags.score) byName else byTags
+        }
         val track = res.candidate?.let { c -> tracks.firstOrNull { it.uri == c.id } }
-        return track to res.reason
+        if (track != null) return track to res.reason
+        val near = (res.nearest)?.let { c -> tracks.firstOrNull { it.uri == c.id }?.name }
+        return null to (if (near != null) "${res.reason}, ближе всего: $near" else res.reason)
     }
 }
