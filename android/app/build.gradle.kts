@@ -11,8 +11,8 @@ android {
         applicationId = "com.opnass.ymcompanion"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 3
+        versionName = "0.1.2"
     }
 
     // Один и тот же ключ для всех сборок: новая версия ставится поверх старой без удаления.
