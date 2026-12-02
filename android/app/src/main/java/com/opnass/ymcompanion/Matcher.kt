@@ -20,7 +20,7 @@ object Matcher {
     private val APOSTROPHES = Regex("[’'`´]")
     private val PARENS = Regex("\\(([^)]*)\\)")
     private val BRACKETS = Regex("\\[([^\\]]*)\\]")
-    private val FEAT = Regex("(?U)\\b(?:feat|ft|при\\s+уч)\\.?\\s+[^,;–—-]+", RegexOption.IGNORE_CASE)
+    private val FEAT = Regex("(?<![\\p{L}\\p{N}_])(?:feat|ft|при\\s+уч)\\.?\\s+[^,;–—-]+", RegexOption.IGNORE_CASE)
     private val NON_WORD = Regex("[^\\p{L}\\p{N}]+")
     private val SITE_MARK = Regex(
         "[(\\[]\\s*(?:www\\.)?[\\w-]+\\.(?:net|com|ru|org|me|cc|io|to|su|fm|club|pro|xyz)\\s*[)\\]]",
