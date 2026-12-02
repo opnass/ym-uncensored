@@ -3,6 +3,9 @@
 
     <!-- уведомление «играет своя версия» с кнопками (Android 13+ спрашивает разрешение) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- режим «вся музыка телефона»: чтение аудио из медиатеки -->
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <!-- плеер не засыпает при выключенном экране -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- кнопка «разрешить работу в фоне» (у Samsung агрессивное энергосбережение) -->
