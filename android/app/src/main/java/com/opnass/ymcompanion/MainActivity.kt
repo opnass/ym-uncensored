@@ -34,6 +34,9 @@ class MainActivity : Activity() {
     private lateinit var btnFolder: Button
     private lateinit var btnAll: Button
     private lateinit var switch: Switch
+    private lateinit var btnFind: Button
+    private lateinit var missingBox: LinearLayout
+    private var missingSig = ""
 
     private val cDark = Color.rgb(20, 21, 26)
     private val cText = Color.rgb(230, 231, 234)
@@ -101,6 +104,28 @@ class MainActivity : Activity() {
         }
         col.addView(switch)
 
+        // ---- автопоиск explicit-версии (как в расширении) ----
+        col.addView(label("Поиск explicit-версии", 16f, cYellow, bold = true))
+        btnFind = button("Найти текущий трек") {
+            if (!Sites.open(this, Engine.yandexArtist, Engine.yandexTitle)) {
+                Toast.makeText(this, "Включи хотя бы один сайт в «Где искать»", Toast.LENGTH_SHORT).show()
+            }
+        }
+        col.addView(btnFind)
+        col.addView(button("Где искать…") { startActivity(Intent(this, SitesActivity::class.java)) })
+        col.addView(Switch(this).apply {
+            this.text = "Предлагать поиск в уведомлении, если своей версии нет"
+            setTextColor(cText)
+            textSize = 14f
+            isChecked = Engine.searchNotifEnabled(this@MainActivity)
+            setOnCheckedChangeListener { _, on -> Engine.setSearchNotif(this@MainActivity, on) }
+            setPadding(0, dp(8), 0, dp(8))
+        })
+        col.addView(label("Скачанные файлы подхватываются сами (режим «вся музыка телефона»).", 12f, cMuted))
+        col.addView(label("Треки без файла", 16f, cYellow, bold = true))
+        missingBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(missingBox)
+
         col.addView(label("Журнал", 16f, cYellow, bold = true))
         log = label("", 12f, cText).apply { typeface = Typeface.MONOSPACE; setTextIsSelectable(true) }
         col.addView(log)
@@ -157,8 +182,57 @@ class MainActivity : Activity() {
         btnBattery.visibility = if (batteryFree()) View.GONE else View.VISIBLE
         btnAll.visibility = if (Library.allMusic(this)) View.GONE else View.VISIBLE
         btnFolder.text = if (Library.folderUri(this) != null) "Сменить папку с музыкой" else "…или выбрать одну папку"
+        val cur = Engine.yandexTitle
+        btnFind.visibility = if (cur.isNotBlank() && Engine.playing == null) View.VISIBLE else View.GONE
+        btnFind.text = "Найти «${listOf(Engine.yandexArtist, cur).filter { it.isNotBlank() }.joinToString(" — ")}» на ${Sites.ordered(this).firstOrNull()?.name ?: "—"}"
+        renderMissing()
         log.text = Journal.text()
         ui.postDelayed({ refresh() }, 1000)
+    }
+
+    /** Список «Треки без файла»: перестраиваем, только когда он изменился. */
+    private fun renderMissing() {
+        val items = Missing.list(this)
+        val sig = items.joinToString("|") { it.key + ":" + it.count }
+        if (sig == missingSig) return
+        missingSig = sig
+        missingBox.removeAllViews()
+        if (items.isEmpty()) {
+            missingBox.addView(TextView(this).apply {
+                text = "Пока пусто: сюда попадают треки из Яндекса, для которых нет своей версии."
+                textSize = 12f
+                setTextColor(cMuted)
+            })
+            return
+        }
+        for (m in items.take(30)) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+            }
+            row.addView(TextView(this).apply {
+                text = (if (m.artists.isBlank()) m.title else "${m.artists} — ${m.title}") +
+                    (if (m.count > 1) "  ×${m.count}" else "")
+                textSize = 13f
+                setTextColor(cText)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            row.addView(Button(this).apply {
+                text = "Найти"
+                isAllCaps = false
+                setOnClickListener { _ -> Sites.open(this@MainActivity, m.artists, m.title) }
+            })
+            row.addView(Button(this).apply {
+                text = "✕"
+                setOnClickListener { _ -> Missing.hide(this@MainActivity, m.key); missingSig = ""; renderMissing() }
+            })
+            missingBox.addView(row)
+        }
+        missingBox.addView(Button(this).apply {
+            text = "Очистить список"
+            isAllCaps = false
+            setOnClickListener { Missing.clear(this@MainActivity); missingSig = ""; renderMissing() }
+        })
     }
 
     private fun rescan(quiet: Boolean = false) {
