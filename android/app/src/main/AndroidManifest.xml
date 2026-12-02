@@ -29,6 +29,11 @@
 
         <!-- Доступ к уведомлениям даёт право видеть медиасессию Яндекс Музыки
              (что играет) и управлять ею (пауза, следующий трек). Сами уведомления не читаются. -->
+        <activity
+            android:name=".SitesActivity"
+            android:exported="false"
+            android:label="Где искать" />
+
         <service
             android:name=".YmListenerService"
             android:label="@string/app_name"
